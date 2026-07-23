@@ -59,11 +59,13 @@ models:
   - openrouter_gpt_oss
   - openrouter_gemma
 
-# How many times to run each example through each model. Phase 3 needs
-# repeats to measure consistency (agreement across runs, correct-N/3 rate).
-# Consistency runs must actually re-sample the model, so run_index is part
-# of the cache key (src/cache.py) - a cache hit only ever replays the same
-# run_index's own prior call, never a different run_index's answer.
+# Phase 3 needs repeats to measure consistency (agreement across runs,
+# correct-N/3 rate). Consistency runs must actually re-sample the model, so
+# run_index is part of the cache key (src/cache.py) - a cache hit only ever
+# replays the same run_index's own prior call, never a different run_index's
+# answer. (Was temporarily 1 for the first full pass to fit OpenRouter's
+# ~50/day free cap; bumped back to 3 - cache means run_index 0 is not
+# redone, only the 2 additional runs per example get made.)
 n_runs: 3
 
 # Shared generation parameters, passed as `params` to every adapter's

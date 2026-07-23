@@ -181,3 +181,55 @@ def test_consistency_full_agreement_when_all_runs_match():
 
     assert consistency["agreement_rate"] == 1.0
     assert consistency["distribution"] == {"3/3": 1}
+
+
+def test_api_errors_excluded_from_consistency_not_counted_as_disagreement():
+    """The exact real-world case from re-running with n_runs=3: run_index 0
+    succeeded before a shared rate/day cap was hit, then run_index 1 and 2
+    both came back as API errors (not model output at all). This must NOT
+    be scored as "the model disagreed with itself on every example" - the
+    2 error calls are excluded, leaving 1 real, trivially self-agreeing
+    sample, not 3 runs in conflict."""
+    ground_truth = _dataset("ex1", {
+        "category": "c", "brand": "b", "part_number": None,
+        "condition": "new", "language": "en",
+    })
+    correct = (
+        '{"category":"c","brand":"b","part_number":null,'
+        '"condition":"new","language":"en"}'
+    )
+    rows = [
+        _row(run_index=0, raw_response_text=correct),
+        _row(run_index=1, error="openrouter: HTTP 429: Rate limit exceeded",
+             raw_response_text=None, cost_usd=0.0, latency_ms=0.0),
+        _row(run_index=2, error="openrouter: HTTP 429: Rate limit exceeded",
+             raw_response_text=None, cost_usd=0.0, latency_ms=0.0),
+    ]
+    calls = build_scored_calls(rows, ground_truth)
+    metrics = aggregate_model_metrics(calls)
+    consistency = metrics["consistency"]
+
+    assert consistency["num_calls_excluded_as_api_errors"] == 2
+    # Only 1 real (non-error) sample for this example - it trivially
+    # agrees with itself, distribution is "1/1", not "1/3" or "0/3".
+    assert consistency["agreement_rate"] == 1.0
+    assert consistency["distribution"] == {"1/1": 1}
+
+
+def test_consistency_no_data_when_every_run_is_an_api_error():
+    ground_truth = _dataset("ex1", {
+        "category": "c", "brand": "b", "part_number": None,
+        "condition": "new", "language": "en",
+    })
+    rows = [
+        _row(run_index=i, error="openrouter: HTTP 429: Rate limit exceeded",
+             raw_response_text=None, cost_usd=0.0, latency_ms=0.0)
+        for i in range(3)
+    ]
+    calls = build_scored_calls(rows, ground_truth)
+    metrics = aggregate_model_metrics(calls)
+    consistency = metrics["consistency"]
+
+    assert consistency["num_examples"] == 0
+    assert consistency["num_calls_excluded_as_api_errors"] == 3
+    assert consistency["agreement_rate"] == 0.0

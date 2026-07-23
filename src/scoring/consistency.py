@@ -22,9 +22,26 @@ if TYPE_CHECKING:
 
 def consistency_report(calls: list["ScoredCall"]) -> dict[str, Any]:
     """calls: every ScoredCall for ONE model, spanning however many
-    run_index values it has per example. Groups by example_id internally."""
+    run_index values it has per example. Groups by example_id internally.
+
+    API-error calls (rate limits, exhausted retries, bad model id - see
+    ScoredCall.is_api_error) are EXCLUDED before grouping, for the same
+    reason they're excluded from accuracy/F1 denominators elsewhere: an
+    error means the call never reached the model at all, so it isn't
+    evidence the model was inconsistent - it's just a missing sample.
+    Without this, a run that partially fails (e.g. hitting a shared
+    rate/day cap partway through) would count "1 real answer + 2 error
+    placeholders" as maximal disagreement on every single example,
+    reporting an infrastructure outage as if it were model instability.
+    Invalid-but-attempted JSON (the model responded, just not validly) is
+    NOT excluded - that's still a real, comparable outcome ("INVALID" is
+    itself a valid signature value), since a model that sometimes garbles
+    its JSON and sometimes doesn't IS genuinely inconsistent.
+    """
+    attempted = [c for c in calls if not c.is_api_error]
+
     by_example: dict[str, list["ScoredCall"]] = defaultdict(list)
-    for call in calls:
+    for call in attempted:
         by_example[call.example_id].append(call)
 
     agreement_count = 0
@@ -54,6 +71,7 @@ def consistency_report(calls: list["ScoredCall"]) -> dict[str, Any]:
     num_examples = len(by_example)
     return {
         "num_examples": num_examples,
+        "num_calls_excluded_as_api_errors": len(calls) - len(attempted),
         "agreement_rate": agreement_count / num_examples if num_examples else 0.0,
         "mean_correct_fraction": (
             statistics.mean(correct_fractions) if correct_fractions else 0.0

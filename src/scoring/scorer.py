@@ -142,7 +142,14 @@ def score_run(
     """Loads stored calls + dataset ground truth and returns per-model
     aggregated metrics, keyed by the `models:` config entry (e.g. "groq",
     "openrouter_gemma"). run_ids restricts scoring to specific benchmark
-    invocations; omit to score every row ever stored in the DB."""
+    invocations; omit to score every row ever stored in the DB.
+
+    CAUTION for consistency specifically: consistency groups by example_id
+    alone, not by (run_id, run_index). Scoring across two invocations that
+    each recorded their own run_index 0..N-1 (e.g. a cache-hit re-run of the
+    same config) silently double-counts those rows as extra "runs" per
+    example, inflating N and skewing agreement/distribution. Pass the
+    specific run_id(s) you actually mean to compare when in doubt."""
     rows = fetch_all(db_path)
     if run_ids is not None:
         run_id_set = set(run_ids)

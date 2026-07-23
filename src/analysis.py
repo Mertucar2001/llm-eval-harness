@@ -89,11 +89,22 @@ def format_consistency_detail(metrics_by_model: dict[str, dict[str, Any]]) -> st
     lines = []
     for model, m in metrics_by_model.items():
         c = m["consistency"]
+        if c["num_examples"] == 0:
+            lines.append(
+                f"{model}: NO DATA - every call was an API error "
+                f"({c['num_calls_excluded_as_api_errors']} excluded), nothing to measure."
+            )
+            continue
+        excluded_note = (
+            f" [{c['num_calls_excluded_as_api_errors']} call(s) excluded as API "
+            f"errors - not counted as disagreement]"
+            if c["num_calls_excluded_as_api_errors"] else ""
+        )
         lines.append(
             f"{model}: agreement={_fmt_pct(c['agreement_rate'])} over "
             f"{c['num_examples']} example(s); mean correct-fraction="
             f"{c['mean_correct_fraction']:.2f} (std={c['std_correct_fraction']:.3f}); "
-            f"distribution={c['distribution']}"
+            f"distribution={c['distribution']}{excluded_note}"
         )
     return "\n".join(lines)
 

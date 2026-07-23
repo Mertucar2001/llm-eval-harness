@@ -1,6 +1,6 @@
 """
 Orchestrates a benchmark run: load config -> load dataset -> run every
-example through every configured model, n_runs times each -> cache, cost,
+configured model through every example, n_runs times each -> cache, cost,
 and persist each call as it happens.
 
 Phase 2 added real adapters, SQLite persistence, response caching, real
@@ -11,7 +11,8 @@ host correctly share its rate budget) and raises n_runs to 3 for consistency
 measurement (run_index is now part of the cache key - see src/cache.py -
 so repeat runs are independent samples, not the same cached answer 3 times).
 Everything still flows through one nested loop so the shape stays easy to
-follow: per example -> per model -> per run_index -> one call.
+follow: per model -> per example -> per run_index -> one call. Model-outer
+(not example-outer) is deliberate - see the loop in run_benchmark().
 
 Concurrency note: this runs strictly sequentially. `concurrency.max_concurrent`
 in config.yaml is a reserved knob, not yet wired to real parallelism -
@@ -254,19 +255,25 @@ def run_benchmark(
     total_cost = 0.0
     halted_reason: Optional[str] = None
 
-    for example in dataset:
+    # Model-outer, example-inner (not the reverse): every example runs to
+    # completion for one model before the next model starts. This matters
+    # when `models:` is ordered reliable-first, flaky-last (e.g. two
+    # OpenRouter models sharing one rate/day budget) - if the shared budget
+    # runs out partway through, it's the LAST model in the list that gets
+    # cut off, not every model equally at whatever example was in progress.
+    for model_name in model_names:
         if halted_reason:
             break
-        prompt = build_prompt(example["input"])
+        adapter = adapters[model_name]
+        provider_cfg = providers_cfg.get(model_name, {})
+        model_id = provider_cfg.get("model", model_name)
+        temperature = gen_params.get("temperature", 0.0)
+        max_tokens = gen_params.get("max_tokens", 512)
 
-        for model_name in model_names:
+        for example in dataset:
             if halted_reason:
                 break
-            adapter = adapters[model_name]
-            provider_cfg = providers_cfg.get(model_name, {})
-            model_id = provider_cfg.get("model", model_name)
-            temperature = gen_params.get("temperature", 0.0)
-            max_tokens = gen_params.get("max_tokens", 512)
+            prompt = build_prompt(example["input"])
 
             for run_index in range(n_runs):
                 if max_budget is not None and total_cost >= max_budget:
