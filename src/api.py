@@ -1,2 +1,3 @@
-# TODO(Phase 5): FastAPI layer exposing run history and analysis results to
-# the dashboard/ frontend. Depends on src/store.py and src/analysis.py.
+# TODO(Phase 4): FastAPI layer exposing run history and analysis results to
+# the dashboard/ frontend. src/store.py exists as of Phase 2; still depends
+# on src/analysis.py (Phase 3+).

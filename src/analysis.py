@@ -1,4 +1,4 @@
-# TODO(Phase 4): aggregate scored, stored results into accuracy/cost/latency/
-# consistency comparisons across models (using config/pricing.yaml for cost),
-# split by the easy/hard difficulty tags. Depends on src/scoring/ (Phase 2)
-# and src/store.py (Phase 3) existing first.
+# TODO(Phase 3+): aggregate scored, stored results into accuracy/cost/latency/
+# consistency comparisons across models, split by the easy/hard difficulty
+# tags. src/store.py (rows) and src/cost.py (cost_usd) already exist as of
+# Phase 2; this still depends on src/scoring/ (Phase 3) for accuracy.

@@ -1,21 +1,92 @@
 # Central run configuration. Nothing about the pipeline's behaviour should be
-# hardcoded in src/ — if it varies between runs, it belongs here.
+# hardcoded in src/ - if it varies between runs, it belongs here.
 
 task: parts_extraction
 dataset_path: data/tasks/parts_extraction.jsonl
 
-# Phase 1: only the offline "fake" adapter exists. Real provider names
-# (e.g. "gpt-4o-mini", "claude-sonnet-5") get added here in Phase 2+, each
-# resolved to a real adapter class via the registry in src/runner.py.
+# Phase 2: real provider adapters exist alongside the offline fake one.
+# `models:` selects which of the entries below actually run; `providers:`
+# describes HOW to reach each one. Groq and OpenRouter are both
+# OpenAI-compatible chat-completions APIs, so they share one adapter class
+# (src/adapters/openai_compatible.py) and differ only in the values here.
+providers:
+  fake:
+    adapter: fake
+
+  groq:
+    adapter: groq
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+    # If this id is deprecated at runtime, the adapter fails loudly (stored
+    # as an error row) telling you to check console.groq.com/docs/models -
+    # it will not silently fall back to a different model.
+    model: llama-3.3-70b-versatile
+
+  openrouter:
+    adapter: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    # Free-tier model ids on OpenRouter rotate. If this id 404s, the adapter
+    # fails loudly telling you to check openrouter.ai/models (filter
+    # Price: Free) for a current `:free` id - it will not silently guess.
+    # meta-llama/llama-3.3-70b-instruct:free was retired from the free tier
+    # as of 2026-07-23 (confirmed via openrouter.ai/api/v1/models) - swapped
+    # to another currently-free instruct model.
+    model: "openai/gpt-oss-20b:free"
+
+# Which of the providers above to actually run this invocation.
 models:
   - fake
+  - groq
+  - openrouter
 
-# How many times to run each example through each model. >1 lets later
-# phases measure consistency/variance per example; kept at 1 until scoring
-# exists, since repeat fake runs are just repeat identical output.
+# How many times to run each example through each model. Kept at 1 until
+# Phase 3 (consistency/variance measurement needs repeats to be meaningful).
 n_runs: 1
 
+# Shared generation parameters, passed as `params` to every adapter's
+# generate(). Adapters ignore keys they don't understand.
+# max_tokens is generous (not ~50, which is all this 5-field JSON needs)
+# because some free reasoning models (e.g. openai/gpt-oss-20b:free) spend
+# completion tokens on an internal reasoning trace before the final answer -
+# a small cap truncates them mid-JSON (finish_reason "length") before they
+# ever get to it.
+generation:
+  temperature: 0.0
+  max_tokens: 1024
+
 output:
-  # Phase 1 only prints a summary to stdout. Phase 3 will persist here
-  # (SQLite + raw JSONL) instead.
   dir: results
+
+store:
+  db_path: results/runs.db
+
+cache:
+  dir: .cache
+  enabled: true
+
+# Free-tier request-per-minute ceilings, used to space out calls to a given
+# provider. Omit or set to 0 for "no limit" (fake has none; Groq's free tier
+# is generous enough not to need one here).
+rate_limits:
+  openrouter_requests_per_minute: 20
+
+# Retries with exponential backoff for transient errors (timeouts, 429, 5xx).
+# Non-transient errors (bad model id, bad request) fail immediately instead
+# of burning retries.
+retries:
+  max_attempts: 4
+  base_delay_s: 1.0
+
+# Phase 2 runs strictly sequentially (max_concurrent is a reserved knob, not
+# yet wired to real parallelism) - see src/runner.py for why. Correctness
+# matters more than speed on a benchmark this small and this rate-limited.
+concurrency:
+  max_concurrent: 1
+
+# Hard cap on cumulative spend for a single invocation. If the next call
+# would push cumulative cost over this, the run halts gracefully and keeps
+# whatever rows it already wrote. null = no cap (fine while every model is
+# free; set this before adding a paid model).
+budget:
+  max_usd: null
