@@ -1,0 +1,10 @@
+# TODO(Phase 3): per-model token pricing, used by src/analysis.py to turn
+# input_tokens/output_tokens into a $ cost per run. Prices are USD per 1K
+# tokens. Keep this file, not the adapters, as the source of truth for
+# pricing so a price change never requires touching adapter code.
+#
+# fake has no real cost; it exists so the cost-calculation code path can be
+# exercised end-to-end (and tested) before any paid provider is wired up.
+fake:
+  input_per_1k: 0.0
+  output_per_1k: 0.0

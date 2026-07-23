@@ -1,0 +1,21 @@
+# Central run configuration. Nothing about the pipeline's behaviour should be
+# hardcoded in src/ — if it varies between runs, it belongs here.
+
+task: parts_extraction
+dataset_path: data/tasks/parts_extraction.jsonl
+
+# Phase 1: only the offline "fake" adapter exists. Real provider names
+# (e.g. "gpt-4o-mini", "claude-sonnet-5") get added here in Phase 2+, each
+# resolved to a real adapter class via the registry in src/runner.py.
+models:
+  - fake
+
+# How many times to run each example through each model. >1 lets later
+# phases measure consistency/variance per example; kept at 1 until scoring
+# exists, since repeat fake runs are just repeat identical output.
+n_runs: 1
+
+output:
+  # Phase 1 only prints a summary to stdout. Phase 3 will persist here
+  # (SQLite + raw JSONL) instead.
+  dir: results
