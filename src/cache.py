@@ -1,8 +1,15 @@
 """
 Disk-based response cache so re-running the same (provider, model, params,
-prompt, input) never re-spends or re-hits the network. One JSON file per
-cache key under the configured cache dir - simple enough to inspect or
-delete by hand, and no separate DB engine to reason about.
+prompt, input, run_index) never re-spends or re-hits the network. One JSON
+file per cache key under the configured cache dir - simple enough to
+inspect or delete by hand, and no separate DB engine to reason about.
+
+run_index is part of the key deliberately: Phase 3 needs N independently
+re-sampled runs per example to measure consistency (agreement across runs,
+correct-K-of-N). Without run_index in the key, every run_index would hash
+to the same key and runs 2..N would just replay run 0's cached answer,
+silently collapsing "3 independent samples" into "1 sample repeated 3
+times" - defeating the entire measurement without erroring.
 """
 
 import hashlib
@@ -18,6 +25,7 @@ def make_cache_key(
     max_tokens: int,
     prompt: str,
     input_text: str,
+    run_index: int = 0,
 ) -> str:
     payload = json.dumps(
         {
@@ -27,6 +35,7 @@ def make_cache_key(
             "max_tokens": max_tokens,
             "prompt": prompt,
             "input_text": input_text,
+            "run_index": run_index,
         },
         sort_keys=True,
         ensure_ascii=False,

@@ -3,10 +3,15 @@ Orchestrates a benchmark run: load config -> load dataset -> run every
 example through every configured model, n_runs times each -> cache, cost,
 and persist each call as it happens.
 
-Phase 2 adds real adapters, SQLite persistence, response caching, real
+Phase 2 added real adapters, SQLite persistence, response caching, real
 cost/latency, rate limiting, and a budget cap on top of Phase 1's in-memory
-fake-only loop. Everything still flows through one nested loop so the shape
-stays easy to follow: per example -> per model -> per run_index -> one call.
+fake-only loop. Phase 3 adds a second OpenRouter-backed model (rate limiters
+are now keyed by adapter TYPE, not model_name, so models sharing a real API
+host correctly share its rate budget) and raises n_runs to 3 for consistency
+measurement (run_index is now part of the cache key - see src/cache.py -
+so repeat runs are independent samples, not the same cached answer 3 times).
+Everything still flows through one nested loop so the shape stays easy to
+follow: per example -> per model -> per run_index -> one call.
 
 Concurrency note: this runs strictly sequentially. `concurrency.max_concurrent`
 in config.yaml is a reserved knob, not yet wired to real parallelism -
@@ -63,9 +68,10 @@ def _build_openrouter_adapter(provider_cfg: dict, retry_cfg: dict) -> BaseAdapte
     )
 
 
-# Model name (as it appears in config.yaml's `models:` list, which is also
-# the key into `providers:`) -> factory building the real adapter for it.
-# Adding a third real provider means one new adapter file plus one entry
+# Adapter type (config.yaml's `providers.<name>.adapter` field - NOT the
+# same as the model_name key, since Phase 3 puts two different models on
+# the same "openrouter" adapter type) -> factory building the real adapter.
+# Adding a fourth real provider means one new adapter file plus one entry
 # here - src/runner.py's control flow doesn't change.
 ADAPTER_FACTORIES: dict[str, Callable[[dict, dict], BaseAdapter]] = {
     "fake": _build_fake_adapter,
@@ -109,6 +115,22 @@ def load_dataset(path: str) -> list[dict[str, Any]]:
     return examples
 
 
+def get_adapter_type(model_name: str, config: dict[str, Any]) -> str:
+    provider_cfg = config.get("providers", {}).get(model_name)
+    if provider_cfg is None:
+        raise ValueError(
+            f"No provider config for model '{model_name}' in config.yaml's "
+            f"providers: section."
+        )
+    adapter_type = provider_cfg.get("adapter")
+    if adapter_type not in ADAPTER_FACTORIES:
+        raise ValueError(
+            f"Unknown adapter type '{adapter_type}' for model '{model_name}'. "
+            f"Implemented: {list(ADAPTER_FACTORIES)}."
+        )
+    return adapter_type
+
+
 def get_adapter(model_name: str, config: dict[str, Any], dry_run: bool) -> BaseAdapter:
     """Resolves a configured model name to an adapter instance.
 
@@ -118,19 +140,15 @@ def get_adapter(model_name: str, config: dict[str, Any], dry_run: bool) -> BaseA
     """
     if dry_run:
         return FakeAdapter()
-    if model_name not in ADAPTER_FACTORIES:
-        raise ValueError(
-            f"No adapter implemented yet for model '{model_name}'. "
-            f"Implemented: {list(ADAPTER_FACTORIES)}."
-        )
-    provider_cfg = config.get("providers", {}).get(model_name, {})
+    adapter_type = get_adapter_type(model_name, config)
+    provider_cfg = config["providers"][model_name]
     retry_cfg = config.get("retries", {})
-    return ADAPTER_FACTORIES[model_name](provider_cfg, retry_cfg)
+    return ADAPTER_FACTORIES[adapter_type](provider_cfg, retry_cfg)
 
 
-def _rate_limiter_for(model_name: str, config: dict[str, Any]) -> RateLimiter:
+def _rate_limiter_for_adapter_type(adapter_type: str, config: dict[str, Any]) -> RateLimiter:
     rate_limits = config.get("rate_limits", {}) or {}
-    rpm = rate_limits.get(f"{model_name}_requests_per_minute", 0)
+    rpm = rate_limits.get(f"{adapter_type}_requests_per_minute", 0)
     return RateLimiter(rpm)
 
 
@@ -162,13 +180,20 @@ def estimate_run(config: dict[str, Any]) -> dict[str, Any]:
 
     avg_input_tokens = _estimate_input_tokens(dataset)
     max_tokens = gen_params.get("max_tokens", 512)
+    calls_per_model = len(dataset) * n_runs
 
     per_model_cost: dict[str, float] = {}
+    per_adapter_type_calls: dict[str, int] = {}
     for model_name in model_names:
         provider_cfg = config.get("providers", {}).get(model_name, {})
         model_id = provider_cfg.get("model", model_name)
         cost_per_call = compute_cost(pricing, model_id, avg_input_tokens, max_tokens)
-        per_model_cost[model_name] = cost_per_call * len(dataset) * n_runs
+        per_model_cost[model_name] = cost_per_call * calls_per_model
+
+        adapter_type = provider_cfg.get("adapter", model_name)
+        per_adapter_type_calls[adapter_type] = (
+            per_adapter_type_calls.get(adapter_type, 0) + calls_per_model
+        )
 
     return {
         "num_calls": len(dataset) * len(model_names) * n_runs,
@@ -176,6 +201,10 @@ def estimate_run(config: dict[str, Any]) -> dict[str, Any]:
         "num_models": len(model_names),
         "n_runs": n_runs,
         "per_model_cost_usd": per_model_cost,
+        # Two model_names can share one adapter type (e.g. two OpenRouter
+        # models) and therefore one real rate/day budget - broken out
+        # separately so a shared free-tier daily cap is easy to eyeball.
+        "per_adapter_type_calls": per_adapter_type_calls,
         "estimated_cost_usd": sum(per_model_cost.values()),
     }
 
@@ -205,7 +234,17 @@ def run_benchmark(
     max_budget = budget_cfg.get("max_usd")
 
     adapters = {name: get_adapter(name, config, dry_run) for name in model_names}
-    rate_limiters = {name: _rate_limiter_for(name, config) for name in model_names}
+
+    # Rate limiters are shared per adapter TYPE, not per model_name: two
+    # model_names on the same "openrouter" adapter type (Phase 3) hit the
+    # same real API host and must split one rate budget, not get one each.
+    adapter_types = {} if dry_run else {
+        name: get_adapter_type(name, config) for name in model_names
+    }
+    rate_limiters = {
+        adapter_type: _rate_limiter_for_adapter_type(adapter_type, config)
+        for adapter_type in set(adapter_types.values())
+    }
 
     run_id = str(uuid.uuid4())
     dataset_hash = _hash_text(Path(config["dataset_path"]).read_text(encoding="utf-8"))
@@ -242,7 +281,7 @@ def run_benchmark(
                 if cache is not None:
                     cache_key = make_cache_key(
                         model_name, model_id, temperature, max_tokens,
-                        prompt, example["input"],
+                        prompt, example["input"], run_index,
                     )
                     cached = cache.get(cache_key)
 
@@ -256,7 +295,7 @@ def run_benchmark(
                     # of model_name (see get_adapter) - no network is hit, so
                     # a real provider's rate limit doesn't apply here.
                     if not dry_run:
-                        rate_limiters[model_name].wait()
+                        rate_limiters[adapter_types[model_name]].wait()
                     try:
                         output = adapter.generate(prompt, gen_params)
                     except AdapterError as e:

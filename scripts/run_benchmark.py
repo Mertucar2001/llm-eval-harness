@@ -61,6 +61,11 @@ def main() -> None:
             print(f"  {model_name}: ${cost:.4f} estimated")
         print(f"Estimated total cost: ${estimate['estimated_cost_usd']:.4f}")
 
+        print("Calls per adapter type (models sharing one adapter share one "
+              "real rate/day budget):")
+        for adapter_type, calls in estimate["per_adapter_type_calls"].items():
+            print(f"  {adapter_type}: {calls} call(s)")
+
         if not args.yes:
             answer = input("Proceed? [y/N]: ").strip().lower()
             if answer not in ("y", "yes"):

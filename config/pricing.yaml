@@ -18,3 +18,7 @@ llama-3.3-70b-versatile:
 "openai/gpt-oss-20b:free":
   input_per_million: 0.0
   output_per_million: 0.0
+
+"google/gemma-4-31b-it:free":
+  input_per_million: 0.0
+  output_per_million: 0.0

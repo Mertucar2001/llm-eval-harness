@@ -22,7 +22,14 @@ providers:
     # it will not silently fall back to a different model.
     model: llama-3.3-70b-versatile
 
-  openrouter:
+  # Two distinct models both served via OpenRouter. Both share one adapter
+  # class and one `adapter: openrouter` type, but need separate provider
+  # entries (different `model` id each) - get_adapter() resolves by the
+  # `adapter:` field, not by this key, so any number of models can sit on
+  # one provider. The rate limiter is likewise keyed by adapter type (see
+  # rate_limits below), so these two correctly share OpenRouter's single
+  # ~20 req/min budget instead of getting one each.
+  openrouter_gpt_oss:
     adapter: openrouter
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
@@ -31,18 +38,33 @@ providers:
     # Price: Free) for a current `:free` id - it will not silently guess.
     # meta-llama/llama-3.3-70b-instruct:free was retired from the free tier
     # as of 2026-07-23 (confirmed via openrouter.ai/api/v1/models) - swapped
-    # to another currently-free instruct model.
+    # to another currently-free instruct model. Reasoning model - burns
+    # completion tokens on an internal trace, see generation.max_tokens below.
     model: "openai/gpt-oss-20b:free"
+
+  openrouter_gemma:
+    adapter: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    # Non-reasoning instruct model - deliberately chosen to contrast with
+    # gpt-oss-20b above (reasoning) and Groq's llama-3.3 (non-reasoning,
+    # different provider). Confirmed free via openrouter.ai/api/v1/models
+    # as of 2026-07-23; same fail-loud-on-404 behavior if it rotates out.
+    model: "google/gemma-4-31b-it:free"
 
 # Which of the providers above to actually run this invocation.
 models:
   - fake
   - groq
-  - openrouter
+  - openrouter_gpt_oss
+  - openrouter_gemma
 
-# How many times to run each example through each model. Kept at 1 until
-# Phase 3 (consistency/variance measurement needs repeats to be meaningful).
-n_runs: 1
+# How many times to run each example through each model. Phase 3 needs
+# repeats to measure consistency (agreement across runs, correct-N/3 rate).
+# Consistency runs must actually re-sample the model, so run_index is part
+# of the cache key (src/cache.py) - a cache hit only ever replays the same
+# run_index's own prior call, never a different run_index's answer.
+n_runs: 3
 
 # Shared generation parameters, passed as `params` to every adapter's
 # generate(). Adapters ignore keys they don't understand.

@@ -49,13 +49,13 @@ This task looks easy and isn't: it's full of realistic traps a model
    Hella, TRW, SKF. `"X muadili"` ("equivalent to X") means X is a
    compatibility reference, not the brand.
 
-## Status: Phase 2 of 4
+## Status: Phase 3 of 4
 
 | Phase | Scope |
 |---|---|
 | 1 | Offline skeleton: fake adapter, config, runner, `--dry-run` end-to-end |
-| **2 (this)** | Real provider adapters (Groq, OpenRouter) + SQLite persistence + real cost/latency + response caching |
-| 3 | Scorer implementing the ground-truth rules above + consistency (`n_runs` > 1) |
+| 2 | Real provider adapters (Groq, OpenRouter) + SQLite persistence + real cost/latency + response caching |
+| **3 (this)** | Third model (OpenRouter/Gemma) + scorer implementing the ground-truth rules above + consistency (`n_runs` > 1) |
 | 4 | FastAPI + dashboard |
 
 Phase 1 made **zero network calls** - everything ran against a
@@ -63,12 +63,23 @@ deterministic, heuristic-based `FakeAdapter` so the pipeline's shape could
 be built and tested for free before any provider integration or API key
 existed. `--dry-run` still does exactly that and stays fully supported.
 
-Phase 2 adds two real, free-tier adapters (Groq, OpenRouter) behind the
+Phase 2 added two real, free-tier adapters (Groq, OpenRouter) behind the
 same `BaseAdapter` interface, SQLite persistence of every call, real
 provider-reported token counts/cost/latency, disk-based response caching so
 re-runs don't re-spend, retries with backoff, per-provider rate limiting,
 and a pre-run cost preview + confirmation gate with a hard budget cap.
-Scoring (accuracy) and the dashboard are still not built.
+
+Phase 3 adds a third model - `google/gemma-4-31b-it:free` on OpenRouter,
+alongside `openai/gpt-oss-20b:free` (a reasoning model) and Groq's
+Llama-3.3-70b (non-reasoning, different provider) - deliberately chosen to
+make the accuracy/cost/latency spread interesting. It also builds
+`src/scoring/`: the graded core implementing every locked ground-truth rule
+above (part_number normalization, brand-trap handling, condition/language
+as real F1 classes including `unknown`), JSON/schema validity tracked
+separately from field accuracy, easy/hard and per-tag breakdowns, and
+consistency across repeated runs (agreement + correct-K-of-N stability).
+`src/analysis.py` aggregates all of it into the headline trade-off table.
+The dashboard is still not built.
 
 ## Project layout
 
@@ -88,19 +99,26 @@ llm-eval-harness/
 │   │   └── openrouter_adapter.py    # OpenRouter (free `:free` models)
 │   ├── tasks/
 │   │   └── parts_extraction.py   # prompt template + pydantic output schema
-│   ├── scoring/              # Phase 3
+│   ├── scoring/
+│   │   ├── rules.py           # normalization, field comparison, easy/hard split
+│   │   ├── validation.py      # JSON/schema validity, tracked as its own metric
+│   │   ├── metrics.py         # generic multiclass F1, accuracy, percentile
+│   │   ├── consistency.py     # agreement + correct-K-of-N across repeated runs
+│   │   └── scorer.py          # ties it together: SQLite rows + dataset -> per-model metrics
 │   ├── runner.py             # loads config + dataset, drives adapters, cache, store, cost, budget
 │   ├── cache.py              # disk-based response cache
 │   ├── cost.py               # token counts -> $ using pricing.yaml
 │   ├── store.py               # SQLite persistence of every call
-│   ├── analysis.py            # Phase 3+
+│   ├── analysis.py            # scored results -> trade-off table
 │   └── api.py                  # Phase 4
 ├── dashboard/                  # Phase 4
-├── scripts/run_benchmark.py    # CLI entrypoint
+├── scripts/
+│   ├── run_benchmark.py      # CLI entrypoint: runs models, persists, caches
+│   └── analyze.py            # CLI entrypoint: scores stored rows, prints trade-off table
 └── tests/
 ```
 
-## Running it (Phase 2)
+## Running it (Phase 3)
 
 ```powershell
 python -m venv .venv
@@ -112,6 +130,9 @@ python scripts/run_benchmark.py --config config/config.yaml --dry-run
 
 # Real run (Groq + OpenRouter): copy .env.example to .env, fill in your keys, then:
 python scripts/run_benchmark.py --config config/config.yaml
+
+# Score whatever's in the DB and print the trade-off table:
+python scripts/analyze.py --config config/config.yaml
 ```
 
 `--dry-run` forces every configured model to use the fake adapter,
@@ -154,3 +175,37 @@ pytest
   list, generation params, cache/store paths, budget cap, and retry policy
   all come from `config/config.yaml`; nothing behavioral is hardcoded in
   `src/`.
+- **Rate limiters are keyed by adapter TYPE, not by model_name.** Phase 3
+  puts two models (`openrouter_gpt_oss`, `openrouter_gemma`) on the same
+  `openrouter` adapter type - they correctly share one rate limiter (and
+  one real req/min budget), not one each.
+- **`run_index` is part of the cache key.** Without it, re-running the same
+  config for `n_runs > 1` would replay run 0's cached answer for every
+  run_index, silently collapsing "3 independent samples" into "1 sample
+  x 3" and making every model look perfectly (and falsely) consistent.
+- **Invalid JSON is excluded from field-accuracy denominators, not scored
+  as all-wrong.** `json_validity_rate` tracks format failures on their own;
+  blending them into per-field accuracy would double-penalize the same
+  failure and hide whether a low field score means "wrong extraction" or
+  "didn't return parseable output" - two very different problems with
+  different fixes.
+- **`unknown` is a first-class value in F1, not a fallback bucket** - for
+  both `condition` and `brand`. A model that defaults to "new" or
+  hallucinates a brand instead of admitting `unknown` is measurably
+  penalized via that class's precision/recall, not just averaged away.
+
+### Observations from the Phase 3 validation run
+
+- The dataset's ground truth writes the brand as `"Mann Filter"` (space);
+  the listing text itself says `"Mann-Filter"` (hyphen). The locked rules
+  only specify case-insensitive + trimmed matching for brand, not
+  hyphen/space equivalence, so a model that faithfully copies the listing's
+  own spelling scores as wrong on that field. This is a genuine dataset/
+  rule ambiguity worth a decision, not a scoring bug - flagged rather than
+  silently patched.
+- `google/gemma-4-31b-it:free` on OpenRouter returned persistent `HTTP 429
+  Provider returned error` responses during validation (~1/9 calls
+  succeeded, reproduced across two separate attempts) - looks like a
+  free-tier backend capacity issue on OpenRouter's side for that specific
+  model right now, not a bug in the retry/backoff logic (which correctly
+  retried, then stored clean error rows instead of crashing).
