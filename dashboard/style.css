@@ -12,10 +12,13 @@
   --baseline: #383835;
   --border-hairline: rgba(255, 255, 255, 0.10);
 
-  --series-1: #3987e5;  /* blue   - fake */
-  --series-2: #d95926;  /* orange - groq */
-  --series-3: #199e70;  /* aqua   - gpt-oss */
-  --series-4: #c98500;  /* yellow - gemma */
+  --series-1: #3987e5;  /* blue    - fake */
+  --series-2: #d95926;  /* orange  - groq */
+  --series-3: #199e70;  /* aqua    - gpt-oss */
+  --series-4: #c98500;  /* yellow  - gemma */
+  --series-5: #d55181;  /* magenta - gemini flash */
+  --series-6: #008300;  /* green   - claude haiku */
+  --series-7: #9085e9;  /* violet  - claude opus */
 
   --status-good: #0ca30c;
   --status-critical: #d03b3b;

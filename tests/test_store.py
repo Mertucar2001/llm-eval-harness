@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.store import cumulative_cost, fetch_all, init_db, insert_call
+from src.store import cumulative_cost, fetch_all, init_db, insert_call, latest_run_id_per_model
 
 
 def _row(**overrides):
@@ -72,6 +72,36 @@ def test_error_row_is_stored_not_raised(tmp_path):
 
     rows = fetch_all(db_path)
     assert rows[0]["error"] is not None
+
+
+def test_latest_run_id_per_model_survives_a_model_subset_rerun(tmp_path):
+    """The exact Phase 5 scenario: run-1 covers groq+fake together, then a
+    later run-2 covers only a third, new model (paid_model) - groq/fake are
+    never touched again. Each provider must keep pointing at its OWN latest
+    run_id, not collapse to whichever run_id happened last overall."""
+    db_path = str(tmp_path / "runs.db")
+    init_db(db_path)
+    insert_call(db_path, _row(run_id="run-1", provider="groq"))
+    insert_call(db_path, _row(run_id="run-1", provider="fake"))
+    insert_call(db_path, _row(run_id="run-2", provider="paid_model"))
+
+    mapping = latest_run_id_per_model(db_path)
+    assert mapping == {"groq": "run-1", "fake": "run-1", "paid_model": "run-2"}
+
+
+def test_latest_run_id_per_model_picks_the_newer_of_two_runs_for_same_provider(tmp_path):
+    db_path = str(tmp_path / "runs.db")
+    init_db(db_path)
+    insert_call(db_path, _row(run_id="run-old", provider="groq"))
+    insert_call(db_path, _row(run_id="run-new", provider="groq"))
+
+    assert latest_run_id_per_model(db_path)["groq"] == "run-new"
+
+
+def test_latest_run_id_per_model_empty_db_returns_empty_dict(tmp_path):
+    db_path = str(tmp_path / "runs.db")
+    init_db(db_path)
+    assert latest_run_id_per_model(db_path) == {}
 
 
 def test_cumulative_cost_sums_per_run(tmp_path):

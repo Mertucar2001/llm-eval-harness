@@ -9,6 +9,8 @@ dry-run wiring, not a flaky test.
 import sys
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.cache import ResponseCache, make_cache_key
@@ -73,6 +75,29 @@ def test_dry_run_second_call_is_served_from_cache(tmp_path):
     summary2 = run_benchmark(config, dry_run=True)
 
     assert all(r["cache_hit"] for r in summary2["results"])
+
+
+def test_dry_run_cost_is_always_zero_even_with_paid_model_pricing(tmp_path):
+    """Regression test: config/config.yaml now has real (Phase 5) nonzero
+    pricing.yaml entries for its paid model ids. --dry-run still resolves
+    model_id to that same real id even though FakeAdapter answered, so
+    without excluding fake-adapter calls from compute_cost(), a dry run
+    would compute a fictitious cost from FakeAdapter's token counts against
+    a real per-token price - breaking --dry-run's documented "zero cost"
+    guarantee. Uses the real config.yaml (via _dry_run_config), not a
+    synthetic one, so this fails if a future price/model gets added without
+    the fake-adapter cost guard covering it."""
+    config = _dry_run_config(tmp_path)
+    with open("config/pricing.yaml", encoding="utf-8") as f:
+        pricing = yaml.safe_load(f)
+    assert any(p.get("input_per_million", 0) > 0 for p in pricing.values()), (
+        "this test only proves anything if at least one configured model has real pricing"
+    )
+
+    summary = run_benchmark(config, dry_run=True)
+
+    assert summary["total_cost_usd"] == 0.0
+    assert all(r["cost_usd"] == 0.0 for r in summary["results"])
 
 
 def test_dry_run_cannot_overwrite_a_real_cache_entry(tmp_path):

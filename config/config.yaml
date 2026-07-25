@@ -50,7 +50,39 @@ providers:
     # gpt-oss-20b above (reasoning) and Groq's llama-3.3 (non-reasoning,
     # different provider). Confirmed free via openrouter.ai/api/v1/models
     # as of 2026-07-23; same fail-loud-on-404 behavior if it rotates out.
+    # Phase 3/4 finding: this specific free backend is persistently
+    # capacity-constrained (only 24/99 calls ever succeeded, reproduced
+    # across three separate days including after lifting the account daily
+    # cap) - kept configured as a documented negative result, not re-run.
     model: "google/gemma-4-31b-it:free"
+
+  # Phase 5: three real PAID models, spanning a deliberate price/capability
+  # range (cheap/fast -> cheap-mid -> flagship) so the cost-vs-accuracy
+  # scatter has an actual curve instead of a single $0 cluster. All three
+  # ids and their config/pricing.yaml prices were pulled live from
+  # openrouter.ai/api/v1/models on 2026-07-26, not guessed - same
+  # fail-loud-on-404 behavior as the free models above if an id rotates out.
+  openrouter_gemini_flash:
+    adapter: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    # Non-reasoning, cheap/fast - the low end of the paid range.
+    model: "google/gemini-3.5-flash"
+
+  openrouter_claude_haiku:
+    adapter: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    # Cheap-mid tier.
+    model: "anthropic/claude-haiku-4.5"
+
+  openrouter_claude_opus:
+    adapter: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    # Flagship - highest expected accuracy, by far the highest cost per call
+    # of the seven models configured (see config/pricing.yaml).
+    model: "anthropic/claude-opus-4.8"
 
 # Which of the providers above to actually run this invocation.
 models:
@@ -58,6 +90,9 @@ models:
   - groq
   - openrouter_gpt_oss
   - openrouter_gemma
+  - openrouter_gemini_flash
+  - openrouter_claude_haiku
+  - openrouter_claude_opus
 
 # Phase 3 needs repeats to measure consistency (agreement across runs,
 # correct-N/3 rate). Consistency runs must actually re-sample the model, so
@@ -110,7 +145,9 @@ concurrency:
 
 # Hard cap on cumulative spend for a single invocation. If the next call
 # would push cumulative cost over this, the run halts gracefully and keeps
-# whatever rows it already wrote. null = no cap (fine while every model is
-# free; set this before adding a paid model).
+# whatever rows it already wrote. Phase 5 adds three paid models (expected
+# ~$1 total for a full 33-example x 3-run x 3-model pass) - $3 is a safety
+# net against a pricing misread or a runaway retry loop, not the expected
+# spend.
 budget:
-  max_usd: null
+  max_usd: 3.0

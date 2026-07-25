@@ -287,12 +287,15 @@ def run_benchmark(
         model_id = provider_cfg.get("model", model_name)
         temperature = gen_params.get("temperature", 0.0)
         max_tokens = gen_params.get("max_tokens", 512)
-        # Which physical cache this model's calls read/write - see the
-        # real_cache/fake_cache split above. Resolved per-model (not per
-        # dry_run flag) because FakeAdapter is what actually ran, regardless
-        # of whether that's because --dry-run forced it or because this
-        # model_name's own config just is the "fake" adapter type.
-        cache = fake_cache if isinstance(adapter, FakeAdapter) else real_cache
+        # True whenever FakeAdapter is what actually ran, regardless of
+        # whether that's because --dry-run forced it or because this
+        # model_name's own config just is the "fake" adapter type. Drives
+        # both which physical cache this model's calls read/write (below)
+        # and cost accounting (below): a real model_id's price entry in
+        # pricing.yaml must never be charged against tokens FakeAdapter
+        # invented - see is_fake_adapter's use at the cost calculation.
+        is_fake_adapter = isinstance(adapter, FakeAdapter)
+        cache = fake_cache if is_fake_adapter else real_cache
 
         for example in dataset:
             if halted_reason:
@@ -338,8 +341,17 @@ def run_benchmark(
                     if error is None and cache is not None:
                         cache.set(cache_key, output)
 
+                # is_fake_adapter check matters once a model_name's real
+                # model_id has a nonzero pricing.yaml entry (Phase 5): a
+                # --dry-run call still resolves model_id to e.g.
+                # "anthropic/claude-opus-4.8" for cost.py's lookup, so
+                # without this guard a dry run would compute a fictitious
+                # nonzero cost from FakeAdapter's token counts against a
+                # real per-token price - silently breaking --dry-run's
+                # documented "zero cost" guarantee and, worse, able to trip
+                # the budget cap on a run that never called a real API.
                 cost = (
-                    0.0 if error
+                    0.0 if (error or is_fake_adapter)
                     else compute_cost(
                         pricing, model_id,
                         output.get("input_tokens", 0), output.get("output_tokens", 0),

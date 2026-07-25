@@ -79,16 +79,42 @@ def fetch_all(db_path: str, run_id: Optional[str] = None) -> list[dict[str, Any]
 
 
 def latest_run_id(db_path: str) -> Optional[str]:
-    """The run_id of the most recently inserted row, or None for an empty/
-    not-yet-created DB. Used by the API/dashboard to default to the newest
-    complete benchmark invocation instead of scoring every row ever stored -
-    see score_run()'s double-counting caution in src/scoring/scorer.py."""
+    """The run_id of the most recently inserted row overall, or None for an
+    empty/not-yet-created DB. Fine for "is there any data at all", but NOT
+    for "give me the current picture" once different invocations cover
+    different models - see latest_run_id_per_model()."""
     if not Path(db_path).exists():
         return None
     with sqlite3.connect(db_path) as conn:
         cursor = conn.execute("SELECT run_id FROM runs ORDER BY id DESC LIMIT 1")
         row = cursor.fetchone()
         return row[0] if row else None
+
+
+def latest_run_id_per_model(db_path: str) -> dict[str, str]:
+    """Maps each provider to the run_id of ITS most recently inserted row.
+
+    Phase 3/5 both re-ran only a subset of configured models in a given
+    invocation (a partial gemma retry; Phase 5's three new paid models run
+    separately from the original four) - a single global latest_run_id()
+    would then only cover whichever models happened to be in the MOST
+    RECENT invocation, silently dropping every other model's data from any
+    view that scopes to "the latest run". This is what the API/dashboard
+    should use instead: each model's own newest complete attempt, unioned
+    together. Passing the union of these run_ids to score_run() as run_ids=
+    is still safe against score_run()'s documented double-counting risk,
+    because each provider's rows only ever appear under ITS OWN latest
+    run_id within that union - never under another model's."""
+    if not Path(db_path).exists():
+        return {}
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.execute(
+            """
+            SELECT provider, run_id FROM runs r1
+            WHERE id = (SELECT MAX(id) FROM runs r2 WHERE r2.provider = r1.provider)
+            """
+        )
+        return {row[0]: row[1] for row in cursor.fetchall()}
 
 
 def cumulative_cost(db_path: str, run_id: str) -> float:

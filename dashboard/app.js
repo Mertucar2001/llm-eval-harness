@@ -16,6 +16,9 @@ const COLORS = {
   series2: "#d95926", // orange
   series3: "#199e70", // aqua
   series4: "#c98500", // yellow
+  series5: "#d55181", // magenta
+  series6: "#008300", // green
+  series7: "#9085e9", // violet
   good: "#0ca30c",
   critical: "#d03b3b",
   surface: "#1a1a19",
@@ -27,24 +30,47 @@ const COLORS = {
 // Fixed order matches config.yaml's `models:` list - the categorical hue
 // order is the CVD-safety mechanism (see dataviz skill), so it stays fixed
 // regardless of how the trade-off table is currently sorted.
-const MODEL_ORDER = ["fake", "groq", "openrouter_gpt_oss", "openrouter_gemma"];
+//
+// Phase 5 note: the dataviz skill caps "all-pairs" chart forms (scatter -
+// see renderScatter) at 3 fully colorblind-safe slots; past that, its own
+// guidance is to fold extra series into "Other" or facet. With 6 models now
+// carrying real accuracy, folding any of them into "Other" would defeat the
+// scatter's entire purpose (it's the project's headline chart), so this
+// dashboard deliberately extends to 7 slots and leans on the OTHER
+// mitigation the skill names for series identity - every point is always
+// direct-labeled with its short name, never relying on hue alone. That
+// tradeoff is appropriate for a small, always-labeled internal dashboard;
+// it would not be for a public/print/forced-colors context.
+const MODEL_ORDER = [
+  "fake", "groq", "openrouter_gpt_oss", "openrouter_gemma",
+  "openrouter_gemini_flash", "openrouter_claude_haiku", "openrouter_claude_opus",
+];
 const MODEL_COLOR = {
   fake: COLORS.series1,
   groq: COLORS.series2,
   openrouter_gpt_oss: COLORS.series3,
   openrouter_gemma: COLORS.series4,
+  openrouter_gemini_flash: COLORS.series5,
+  openrouter_claude_haiku: COLORS.series6,
+  openrouter_claude_opus: COLORS.series7,
 };
 const DISPLAY_NAMES = {
   fake: "fake (offline baseline)",
   groq: "groq — Llama-3.3-70B",
   openrouter_gpt_oss: "gpt-oss-20b (reasoning)",
   openrouter_gemma: "gemma-4-31b (non-reasoning)",
+  openrouter_gemini_flash: "Gemini 3.5 Flash",
+  openrouter_claude_haiku: "Claude Haiku 4.5",
+  openrouter_claude_opus: "Claude Opus 4.8",
 };
 const SHORT_NAMES = {
   fake: "fake",
   groq: "groq",
   openrouter_gpt_oss: "gpt-oss",
   openrouter_gemma: "gemma",
+  openrouter_gemini_flash: "gemini-flash",
+  openrouter_claude_haiku: "haiku",
+  openrouter_claude_opus: "opus",
 };
 
 const COLUMNS = [
@@ -726,19 +752,29 @@ function setupDrilldown(models) {
 /* ---------------- run header + init ---------------- */
 
 function renderRunMeta(data) {
+  // Each model can come from its OWN latest run_id (see src/api.py's
+  // latest_run_id_per_model) - e.g. Phase 5 added 3 paid models in a
+  // separate invocation from the original 4, so there is no longer one
+  // single "the run" to show. Summarize as a count of distinct run_ids
+  // instead of a single id badge.
   const el = document.getElementById("run-meta");
   el.innerHTML = "";
+  const runIds = Object.values(data.run_ids || {});
+  const distinctRunIds = [...new Set(runIds)];
+
   const runLine = document.createElement("div");
   const badge = document.createElement("span");
   badge.className = "badge-run";
-  badge.textContent = data.run_id ? `run ${data.run_id.slice(0, 8)}` : "no run yet";
+  badge.textContent = distinctRunIds.length
+    ? `${distinctRunIds.length} run${distinctRunIds.length === 1 ? "" : "s"} combined`
+    : "no run yet";
   runLine.appendChild(badge);
   el.appendChild(runLine);
 
   const infoLine = document.createElement("div");
   let text = `${data.num_examples} examples`;
-  if (data.run_generated_at) {
-    text += ` · generated ${new Date(data.run_generated_at).toLocaleString()}`;
+  if (data.latest_generated_at) {
+    text += ` · latest data ${new Date(data.latest_generated_at).toLocaleString()}`;
   }
   infoLine.textContent = text;
   el.appendChild(infoLine);

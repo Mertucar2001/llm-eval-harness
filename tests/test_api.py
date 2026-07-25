@@ -85,7 +85,7 @@ def test_models_empty_db_returns_empty_list_not_500(client):
     r = c.get("/api/models")
     assert r.status_code == 200
     data = r.json()
-    assert data["run_id"] is None
+    assert data["run_ids"] == {}
     assert data["models"] == []
 
 
@@ -124,10 +124,10 @@ def test_models_healthy_and_sparse_models_flagged_correctly(client):
     assert bad["latency_p50_ms"] == 100.0
 
 
-def test_models_scopes_to_latest_run_id_only(client):
+def test_models_scopes_to_latest_run_id_per_model(client):
     """The exact double-counting bug score_run()'s docstring warns about
     (src/scoring/scorer.py): an older run_id's rows must not bleed into the
-    latest run's numbers."""
+    latest run's numbers for the SAME model."""
     c, db_path = client
     insert_call(str(db_path), _row(
         run_id="run-old", timestamp="2026-07-20T00:00:00+00:00",
@@ -140,9 +140,32 @@ def test_models_scopes_to_latest_run_id_only(client):
         ))
 
     data = c.get("/api/models").json()
-    assert data["run_id"] == "run-new"
+    assert data["run_ids"]["good_model"] == "run-new"
     good = next(m for m in data["models"] if m["model"] == "good_model")
     assert good["n"] == 3  # not 4 - the older run's row is excluded
+    assert good["run_id"] == "run-new"
+
+
+def test_models_combines_disjoint_models_from_separate_invocations(client):
+    """The actual Phase 5 regression: three paid models get run in their own
+    invocation (run-paid), entirely separate from the original models' run
+    (run-original) - a naive single global "latest run_id" would only see
+    run-paid and silently drop good_model's data from the response. Both
+    must appear, each scored from its own run."""
+    c, db_path = client
+    insert_call(str(db_path), _row(
+        run_id="run-original", timestamp="2026-07-20T00:00:00+00:00",
+        provider="good_model", run_index=0, raw_response_text=CORRECT_JSON,
+    ))
+    insert_call(str(db_path), _row(
+        run_id="run-paid", timestamp="2026-07-25T00:00:00+00:00",
+        provider="bad_model", run_index=0, raw_response_text=CORRECT_JSON,
+    ))
+
+    data = c.get("/api/models").json()
+    by_model = {m["model"]: m for m in data["models"]}
+    assert set(by_model) == {"good_model", "bad_model"}
+    assert data["run_ids"] == {"good_model": "run-original", "bad_model": "run-paid"}
 
 
 def test_tags_endpoint_shape_and_insufficient_flag(client):

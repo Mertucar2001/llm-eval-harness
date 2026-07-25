@@ -3,12 +3,16 @@ Phase 4: FastAPI layer exposing the already-computed scoring/analysis
 (src/scoring/, src/analysis.py) as JSON for dashboard/, plus serving the
 dashboard's static files so one `uvicorn` command runs everything.
 
-Scoped to the latest run_id automatically (src/store.py's latest_run_id) -
-score_run()'s own docstring warns that omitting run_ids scores every row
-ever stored, silently double-counting a model's run_index across separate
-invocations (see src/scoring/scorer.py). The API always wants "the current
-picture", i.e. the newest complete benchmark invocation, never a blend of
-old and new runs.
+Scoped to each model's own latest run_id automatically (src/store.py's
+latest_run_id_per_model) - score_run()'s own docstring warns that omitting
+run_ids scores every row ever stored, silently double-counting a model's
+run_index across separate invocations (see src/scoring/scorer.py). A single
+GLOBAL latest run_id isn't enough either: Phase 5 ran three new paid models
+in their own invocation, separate from the original four, so "the current
+picture" is the union of each model's own most recent complete attempt, not
+just whichever invocation happened last overall - see
+latest_run_id_per_model()'s docstring for why a naive global-latest would
+silently drop every model not touched by the newest invocation.
 
 Every response is graceful, not crashing, for the states this project's
 data actually has: no benchmark run yet (empty DB), an unknown model name,
@@ -28,7 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from src.runner import load_config, load_dataset
 from src.scoring import FIELDS, build_scored_calls, score_run
 from src.scoring.scorer import INSUFFICIENT_DATA_THRESHOLD
-from src.store import fetch_all, latest_run_id
+from src.store import fetch_all, latest_run_id_per_model
 
 CONFIG_PATH = "config/config.yaml"
 _config = load_config(CONFIG_PATH)
@@ -50,13 +54,16 @@ def _null_if_insufficient(m: dict[str, Any], value: Any) -> Any:
     return None if m["insufficient_data"] else value
 
 
-def _serialize_model(model: str, m: dict[str, Any]) -> dict[str, Any]:
+def _serialize_model(model: str, m: dict[str, Any], run_id: str) -> dict[str, Any]:
     """One /api/models row. Every graded metric is null (not a computed
     number) when insufficient_data - n/cost/latency stay real since they're
-    legitimately observed from whatever calls did succeed."""
+    legitimately observed from whatever calls did succeed. run_id is THIS
+    model's own latest run_id, not necessarily the same one every other
+    model in the response used (see latest_run_id_per_model)."""
     consistency = m["consistency"]
     return {
         "model": model,
+        "run_id": run_id,
         "n": m["num_calls"],
         "num_attempted": m["num_attempted"],
         "num_api_errors": m["num_api_errors"],
@@ -84,44 +91,55 @@ def _serialize_model(model: str, m: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _load_latest_metrics() -> tuple[Optional[str], dict[str, dict[str, Any]]]:
-    run_id = latest_run_id(DB_PATH)
-    if run_id is None:
-        return None, {}
-    return run_id, score_run(DB_PATH, DATASET_PATH, run_ids=[run_id])
+def _load_latest_metrics() -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    """Returns ({model: its own latest run_id}, {model: its metrics}).
+    Unioning every model's own latest run_id (rather than one global
+    latest) is what keeps a partial invocation like Phase 5's three-paid-
+    models-only run from silently dropping every other model - see
+    latest_run_id_per_model()'s docstring."""
+    per_model_run_id = latest_run_id_per_model(DB_PATH)
+    if not per_model_run_id:
+        return {}, {}
+    run_ids = sorted(set(per_model_run_id.values()))
+    return per_model_run_id, score_run(DB_PATH, DATASET_PATH, run_ids=run_ids)
 
 
-def _run_generated_at(run_id: Optional[str]) -> Optional[str]:
-    if run_id is None:
+def _latest_generated_at(per_model_run_id: dict[str, str]) -> Optional[str]:
+    if not per_model_run_id:
         return None
-    rows = fetch_all(DB_PATH, run_id=run_id)
-    timestamps = [r["timestamp"] for r in rows if r.get("timestamp")]
+    rows = fetch_all(DB_PATH)
+    relevant_run_ids = set(per_model_run_id.values())
+    timestamps = [
+        r["timestamp"] for r in rows
+        if r.get("timestamp") and r["run_id"] in relevant_run_ids
+    ]
     return max(timestamps) if timestamps else None
 
 
 @app.get("/api/models")
 def get_models() -> dict[str, Any]:
-    run_id, metrics_by_model = _load_latest_metrics()
+    per_model_run_id, metrics_by_model = _load_latest_metrics()
     dataset = load_dataset(DATASET_PATH)
     return {
-        "run_id": run_id,
-        "run_generated_at": _run_generated_at(run_id),
+        "run_ids": per_model_run_id,
+        "latest_generated_at": _latest_generated_at(per_model_run_id),
         "num_examples": len(dataset),
         "fields": FIELDS,
         "models": [
-            _serialize_model(model, m) for model, m in metrics_by_model.items()
+            _serialize_model(model, m, per_model_run_id[model])
+            for model, m in metrics_by_model.items()
         ],
     }
 
 
 @app.get("/api/tags")
 def get_tags() -> dict[str, Any]:
-    run_id, metrics_by_model = _load_latest_metrics()
+    per_model_run_id, metrics_by_model = _load_latest_metrics()
     all_tags = sorted({
         tag for m in metrics_by_model.values() for tag in m["per_tag_accuracy"]
     })
     return {
-        "run_id": run_id,
+        "run_ids": per_model_run_id,
         "tags": all_tags,
         "models": [
             {
@@ -144,7 +162,7 @@ def get_model_failures(model: str) -> dict[str, Any]:
             detail=f"Unknown model '{model}'. Configured models: {CONFIGURED_MODELS}.",
         )
 
-    run_id = latest_run_id(DB_PATH)
+    run_id = latest_run_id_per_model(DB_PATH).get(model)
     if run_id is None:
         return {
             "model": model, "run_id": None, "num_calls": 0, "num_attempted": 0,

@@ -50,3 +50,33 @@ def test_none_raw_text_is_invalid():
 def test_json_array_instead_of_object_is_invalid():
     parsed, is_valid = validate_extraction('["brake disc", "Brembo"]')
     assert is_valid is False
+
+
+def test_json_wrapped_in_markdown_fence_is_valid():
+    """The real Claude Haiku 4.5 case: the prompt says "no markdown code
+    fences", but the model wraps its answer in one anyway on every call.
+    The wrapped content is otherwise-correct JSON and must be scored as
+    such, not as a total parse failure."""
+    raw = (
+        '```json\n{\n  "category": "brake disc",\n  "brand": "Brembo",\n'
+        '  "part_number": "09.A455.11",\n  "condition": "new",\n'
+        '  "language": "de"\n}\n```'
+    )
+    parsed, is_valid = validate_extraction(raw)
+    assert is_valid is True
+    assert parsed["brand"] == "Brembo"
+
+
+def test_json_wrapped_in_bare_fence_without_json_tag_is_valid():
+    raw = '```\n{"category": "c", "brand": "b", "part_number": null, "condition": "new", "language": "en"}\n```'
+    parsed, is_valid = validate_extraction(raw)
+    assert is_valid is True
+
+
+def test_fence_stripping_does_not_rescue_genuinely_broken_json():
+    # A fence around truncated/invalid content must still fail - stripping
+    # the wrapper doesn't make broken JSON inside it valid.
+    raw = '```json\n{"category": "brake disc", "bra\n```'
+    parsed, is_valid = validate_extraction(raw)
+    assert is_valid is False
+    assert parsed is None
