@@ -204,8 +204,24 @@ pytest
   rule ambiguity worth a decision, not a scoring bug - flagged rather than
   silently patched.
 - `google/gemma-4-31b-it:free` on OpenRouter returned persistent `HTTP 429
-  Provider returned error` responses during validation (~1/9 calls
-  succeeded, reproduced across two separate attempts) - looks like a
-  free-tier backend capacity issue on OpenRouter's side for that specific
-  model right now, not a bug in the retry/backoff logic (which correctly
-  retried, then stored clean error rows instead of crashing).
+  Provider returned error` responses across the full n_runs=3 pass - only
+  24/99 calls succeeded, reproduced across three separate attempts on three
+  different days, including after adding paid credit to lift OpenRouter's
+  account-level daily cap. That ruled out "our own rate/day budget" as the
+  cause: the errors are a capacity issue with that specific free model's
+  backend on OpenRouter's side, not our pacing or account limits. `gpt-oss`
+  and Groq's Llama-3.3, run identically, both landed at 0 errors - so this
+  is a property of that one free-tier route, not the harness. Real finding,
+  not a data gap to paper over: **a free-tier model can be too unreliable to
+  benchmark in production regardless of account balance.** `aggregate_model_
+  metrics` (`src/scoring/scorer.py`) now flags any model where fewer than
+  half its scheduled calls got a real response as `insufficient_data`, and
+  `src/analysis.py` prints that as an explicit marker (`N/A*` in the
+  trade-off table, `INSUFFICIENT DATA` in the consistency detail) instead of
+  a misleadingly precise-looking number - gemma's 24 surviving calls would
+  otherwise average out to a deceptive "100% agreement" (mostly single-
+  sample examples trivially agreeing with themselves) sitting right next to
+  gpt-oss's genuine, fully-sampled 87.9%. The reasoning-vs-non-reasoning
+  consistency comparison this was meant to enable will come from Phase 4's
+  paid models (Gemini/Claude) instead, once there's a non-reasoning model
+  that actually responds reliably.

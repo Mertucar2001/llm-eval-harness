@@ -233,3 +233,46 @@ def test_consistency_no_data_when_every_run_is_an_api_error():
     assert consistency["num_examples"] == 0
     assert consistency["num_calls_excluded_as_api_errors"] == 3
     assert consistency["agreement_rate"] == 0.0
+
+
+def test_insufficient_data_flagged_when_majority_of_calls_error():
+    """The real gemma case: most calls fail at the backend, but a handful
+    succeed - enough that num_examples > 0 and agreement_rate would print a
+    normal-looking (and misleadingly high, from near-single-sample examples)
+    percentage if not flagged separately from the true NO-DATA case above."""
+    ground_truth = _dataset("ex1", {
+        "category": "c", "brand": "b", "part_number": None,
+        "condition": "new", "language": "en",
+    })
+    correct = (
+        '{"category":"c","brand":"b","part_number":null,'
+        '"condition":"new","language":"en"}'
+    )
+    rows = [
+        _row(run_index=0, raw_response_text=correct),
+        _row(run_index=1, error="openrouter: HTTP 429: Provider returned error",
+             raw_response_text=None, cost_usd=0.0, latency_ms=0.0),
+        _row(run_index=2, error="openrouter: HTTP 429: Provider returned error",
+             raw_response_text=None, cost_usd=0.0, latency_ms=0.0),
+    ]
+    calls = build_scored_calls(rows, ground_truth)
+    metrics = aggregate_model_metrics(calls)
+
+    assert metrics["num_attempted"] == 1
+    assert metrics["insufficient_data"] is True
+
+
+def test_sufficient_data_not_flagged_when_most_calls_succeed():
+    ground_truth = _dataset("ex1", {
+        "category": "c", "brand": "b", "part_number": None,
+        "condition": "new", "language": "en",
+    })
+    correct = (
+        '{"category":"c","brand":"b","part_number":null,'
+        '"condition":"new","language":"en"}'
+    )
+    rows = [_row(run_index=i, raw_response_text=correct) for i in range(3)]
+    calls = build_scored_calls(rows, ground_truth)
+    metrics = aggregate_model_metrics(calls)
+
+    assert metrics["insufficient_data"] is False

@@ -17,6 +17,16 @@ from src.scoring.rules import FIELDS, difficulty, normalize_extraction
 from src.scoring.validation import validate_extraction
 from src.store import fetch_all
 
+# A model whose backend failed on most of its scheduled calls (a persistent
+# capacity-constrained free tier, not a handful of transient blips) doesn't
+# have enough real samples for its accuracy/consistency numbers to mean the
+# same thing as a fully-sampled model's - e.g. "100% agreement" from 1-2
+# surviving calls per example looks identical in the table to genuine 3/3
+# agreement from a healthy backend, but isn't comparable. Below this success
+# rate, aggregate_model_metrics flags the model instead of reporting numbers
+# that look precise but rest on a fraction of the intended sample.
+INSUFFICIENT_DATA_THRESHOLD = 0.5
+
 
 @dataclass
 class ScoredCall:
@@ -122,6 +132,10 @@ def aggregate_model_metrics(calls: list[ScoredCall]) -> dict[str, Any]:
     return {
         "num_calls": total,
         "num_api_errors": total - len(attempted),
+        "num_attempted": len(attempted),
+        "insufficient_data": (
+            total > 0 and (len(attempted) / total) < INSUFFICIENT_DATA_THRESHOLD
+        ),
         "json_validity_rate": len(valid) / len(attempted) if attempted else 0.0,
         "overall_accuracy": _full_match_rate(valid),
         "easy_accuracy": _full_match_rate([c for c in valid if c.difficulty == "easy"]),

@@ -19,6 +19,8 @@ def build_tradeoff_rows(metrics_by_model: dict[str, dict[str, Any]]) -> list[dic
         row = {
             "model": model,
             "num_calls": m["num_calls"],
+            "num_attempted": m["num_attempted"],
+            "insufficient_data": m["insufficient_data"],
             "json_validity_rate": m["json_validity_rate"],
             "overall_accuracy": m["overall_accuracy"],
             "easy_accuracy": m["easy_accuracy"],
@@ -50,8 +52,30 @@ def format_tradeoff_table(rows: list[dict[str, Any]]) -> str:
         "f1_cat", "f1_brand", "f1_partno", "f1_cond", "f1_lang",
         "consistency", "cost/1k_calls", "p50_ms", "p95_ms",
     ]
-    body = [
-        [
+    body = []
+    footnotes = []
+    for r in rows:
+        if r["insufficient_data"]:
+            # n, cost, and latency are still real (computed only over the
+            # calls that actually succeeded) and left as-is; every graded
+            # column is replaced with a marker rather than a number that
+            # would sit next to fully-sampled models looking equally solid.
+            footnotes.append(
+                f"* {r['model']}: insufficient data - only "
+                f"{r['num_attempted']}/{r['num_calls']} call(s) got a real "
+                f"response (rest failed at the API/backend level). Accuracy "
+                f"and consistency are not reported - too sparse to be "
+                f"comparable to a fully-sampled model."
+            )
+            body.append([
+                r["model"], str(r["num_calls"]),
+                "N/A*", "N/A*", "N/A*", "N/A*",
+                "N/A*", "N/A*", "N/A*", "N/A*", "N/A*", "N/A*",
+                f"${r['cost_per_1k_calls']:.4f}",
+                f"{r['latency_p50_ms']:.0f}", f"{r['latency_p95_ms']:.0f}",
+            ])
+            continue
+        body.append([
             r["model"], str(r["num_calls"]),
             _fmt_pct(r["json_validity_rate"]), _fmt_pct(r["overall_accuracy"]),
             _fmt_pct(r["easy_accuracy"]), _fmt_pct(r["hard_accuracy"]),
@@ -60,16 +84,20 @@ def format_tradeoff_table(rows: list[dict[str, Any]]) -> str:
             f"{r['f1_language']:.2f}", _fmt_pct(r["consistency_agreement"]),
             f"${r['cost_per_1k_calls']:.4f}",
             f"{r['latency_p50_ms']:.0f}", f"{r['latency_p95_ms']:.0f}",
-        ]
-        for r in rows
-    ]
-    return _markdown_table(headers, body)
+        ])
+    table = _markdown_table(headers, body)
+    if footnotes:
+        table += "\n\n" + "\n".join(footnotes)
+    return table
 
 
 def format_per_field_accuracy_table(metrics_by_model: dict[str, dict[str, Any]]) -> str:
     headers = ["model"] + FIELDS
     body = [
-        [model] + [_fmt_pct(m["per_field_accuracy"][field]) for field in FIELDS]
+        (
+            [model] + ["N/A*"] * len(FIELDS) if m["insufficient_data"]
+            else [model] + [_fmt_pct(m["per_field_accuracy"][field]) for field in FIELDS]
+        )
         for model, m in metrics_by_model.items()
     ]
     return _markdown_table(headers, body)
@@ -79,7 +107,10 @@ def format_per_tag_table(metrics_by_model: dict[str, dict[str, Any]]) -> str:
     all_tags = sorted({tag for m in metrics_by_model.values() for tag in m["per_tag_accuracy"]})
     headers = ["model"] + all_tags
     body = [
-        [model] + [_fmt_pct(m["per_tag_accuracy"].get(tag, 0.0)) for tag in all_tags]
+        (
+            [model] + ["N/A*"] * len(all_tags) if m["insufficient_data"]
+            else [model] + [_fmt_pct(m["per_tag_accuracy"].get(tag, 0.0)) for tag in all_tags]
+        )
         for model, m in metrics_by_model.items()
     ]
     return _markdown_table(headers, body)
@@ -90,9 +121,27 @@ def format_consistency_detail(metrics_by_model: dict[str, dict[str, Any]]) -> st
     for model, m in metrics_by_model.items():
         c = m["consistency"]
         if c["num_examples"] == 0:
+            # Genuinely nothing to measure - every call errored. Kept as its
+            # own message (distinct from the insufficient_data case below)
+            # since "zero real samples" and "some, but too few" are
+            # different stories worth telling differently.
             lines.append(
                 f"{model}: NO DATA - every call was an API error "
                 f"({c['num_calls_excluded_as_api_errors']} excluded), nothing to measure."
+            )
+            continue
+        if m["insufficient_data"]:
+            # This model DID produce some real samples (so a naive
+            # agreement_rate would print a normal-looking percentage), just
+            # not enough of them - e.g. 24/99 calls succeeding is not "0
+            # data", but averaging mostly single-sample examples into "100%
+            # agreement" would misrepresent it as more reliable than a
+            # fully-sampled model.
+            lines.append(
+                f"{model}: INSUFFICIENT DATA - only {m['num_attempted']}/"
+                f"{m['num_calls']} call(s) succeeded (backend errors on the "
+                f"rest). Too sparse for a reliable accuracy/consistency read "
+                f"- not comparable to a fully-sampled model."
             )
             continue
         excluded_note = (
