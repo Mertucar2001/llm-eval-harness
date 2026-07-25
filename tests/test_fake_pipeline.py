@@ -11,8 +11,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from src.cache import ResponseCache, make_cache_key
 from src.runner import load_config, load_dataset, run_benchmark
 from src.store import fetch_all
+from src.tasks.parts_extraction import build_prompt
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "config.yaml"
 
@@ -71,3 +73,42 @@ def test_dry_run_second_call_is_served_from_cache(tmp_path):
     summary2 = run_benchmark(config, dry_run=True)
 
     assert all(r["cache_hit"] for r in summary2["results"])
+
+
+def test_dry_run_cannot_overwrite_a_real_cache_entry(tmp_path):
+    """Regression test for the incident this fix targets: --dry-run forces
+    every configured model through FakeAdapter, but make_cache_key still
+    hashes the REAL model_id, so a dry-run's fake output for model_name=
+    "groq" computes the exact same cache key a real groq call would use.
+    Seed a real-looking cache entry at that exact key, run a dry-run over
+    the same cache dir, and assert the real entry survives byte-for-byte -
+    proving the fake/real cache split (src/runner.py's real_cache/fake_cache)
+    makes the collision structurally impossible, not just unlikely."""
+    config = _dry_run_config(tmp_path)
+    dataset = load_dataset(config["dataset_path"])
+    example = dataset[0]
+    prompt = build_prompt(example["input"])
+
+    groq_model_id = config["providers"]["groq"]["model"]
+    gen = config["generation"]
+    real_key = make_cache_key(
+        "groq", groq_model_id, gen["temperature"], gen["max_tokens"],
+        prompt, example["input"], 0,
+    )
+    real_cache = ResponseCache(config["cache"]["dir"])
+    real_sentinel = {
+        "text": "REAL-DATA-SENTINEL", "input_tokens": 1, "output_tokens": 1,
+        "latency_ms": 1.0, "raw": {"adapter": "groq", "model": groq_model_id},
+    }
+    real_cache.set(real_key, real_sentinel)
+
+    run_benchmark(config, dry_run=True)
+
+    # The dry run must not have touched the real entry sitting at the key
+    # a real groq call would also use.
+    assert real_cache.get(real_key) == real_sentinel
+    # The dry run's own fake output must have been cached somewhere else
+    # entirely - proving this isn't "skip caching for fake", it's isolated.
+    fake_cache_dir = Path(config["cache"]["dir"]) / "fake"
+    assert fake_cache_dir.is_dir()
+    assert len(list(fake_cache_dir.glob("*.json"))) > 0

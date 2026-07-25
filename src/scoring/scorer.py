@@ -44,6 +44,11 @@ class ScoredCall:
     is_fully_correct: bool  # all 5 fields correct; only True if is_valid
     cost_usd: float
     latency_ms: float
+    # Unused by aggregate_model_metrics/consistency - carried through only so
+    # the API's per-model failures drill-down can show input/output without
+    # re-joining SQLite rows against the dataset a second time.
+    input_text: str
+    raw_response_text: Optional[str]
 
 
 def _load_dataset(path: str) -> list[dict[str, Any]]:
@@ -98,6 +103,8 @@ def build_scored_calls(
             is_fully_correct=is_valid and all(field_correct.values()),
             cost_usd=row["cost_usd"] or 0.0,
             latency_ms=row["latency_ms"] or 0.0,
+            input_text=row["input_text"],
+            raw_response_text=row.get("raw_response_text"),
         ))
     return calls
 

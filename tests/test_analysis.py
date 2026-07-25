@@ -29,6 +29,7 @@ def _row(**overrides):
         "cost_usd": 0.0,
         "latency_ms": 100.0,
         "error": None,
+        "input_text": "some listing text",
     }
     row.update(overrides)
     return row

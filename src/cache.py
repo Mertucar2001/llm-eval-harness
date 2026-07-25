@@ -10,6 +10,17 @@ correct-K-of-N). Without run_index in the key, every run_index would hash
 to the same key and runs 2..N would just replay run 0's cached answer,
 silently collapsing "3 independent samples" into "1 sample repeated 3
 times" - defeating the entire measurement without erroring.
+
+This module doesn't know or care which adapter produced a given response -
+the key is (provider, model, params, prompt, input, run_index) regardless
+of whether a real API or FakeAdapter answered. That means a ResponseCache
+pointed at the same directory for both real and --dry-run/fake traffic can
+collide: FakeAdapter's output for model_name="groq" hashes to the exact
+same key a real groq call would use, since dry-run doesn't change what
+model_id a config resolves to. src/runner.py is what prevents this in
+practice, by pointing fake-adapter traffic at a physically separate
+ResponseCache instance (a "fake" subdirectory) - never by changing what
+this module hashes. See run_benchmark()'s real_cache/fake_cache split.
 """
 
 import hashlib

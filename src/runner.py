@@ -223,12 +223,30 @@ def run_benchmark(
     db_path = store_cfg["db_path"]
     init_db(db_path)
 
+    # Two physically separate cache directories - not one shared cache with
+    # an extra key field - so a fake response can never land in a file a
+    # real response could also read from.
+    #
+    # Incident this guards against: --dry-run forces every configured model
+    # through FakeAdapter, but make_cache_key still hashes the REAL model_id
+    # (dry-run doesn't change what model_id a config resolves to), so a
+    # dry-run's fake output for model_name="groq" computes the exact same
+    # cache key a real groq call would use. Without separation, dry-running
+    # once silently overwrites real cached data with fake data, and the next
+    # real invocation gets a false cache hit replaying the fake answer
+    # instead of calling the API - this happened once during Phase 4
+    # development (75 real gemma cache entries got clobbered by a stray
+    # --dry-run invocation and had to be hand-recovered from the raw JSON's
+    # "adapter" field). Directory separation was chosen over adding an
+    # adapter-kind field to make_cache_key's payload because changing the
+    # hashed payload would change every existing cache file's key, silently
+    # orphaning the entire real cache on upgrade and forcing a full re-fetch
+    # against rate-limited free-tier APIs - not worth it when a separate
+    # directory gives the same collision-proof guarantee for free.
     cache_cfg = config.get("cache", {"dir": ".cache", "enabled": True})
-    cache = (
-        ResponseCache(cache_cfg["dir"])
-        if use_cache and cache_cfg.get("enabled", True)
-        else None
-    )
+    _cache_enabled = use_cache and cache_cfg.get("enabled", True)
+    real_cache = ResponseCache(cache_cfg["dir"]) if _cache_enabled else None
+    fake_cache = ResponseCache(str(Path(cache_cfg["dir"]) / "fake")) if _cache_enabled else None
 
     pricing = load_pricing(PRICING_PATH)
     budget_cfg = config.get("budget", {}) or {}
@@ -269,6 +287,12 @@ def run_benchmark(
         model_id = provider_cfg.get("model", model_name)
         temperature = gen_params.get("temperature", 0.0)
         max_tokens = gen_params.get("max_tokens", 512)
+        # Which physical cache this model's calls read/write - see the
+        # real_cache/fake_cache split above. Resolved per-model (not per
+        # dry_run flag) because FakeAdapter is what actually ran, regardless
+        # of whether that's because --dry-run forced it or because this
+        # model_name's own config just is the "fake" adapter type.
+        cache = fake_cache if isinstance(adapter, FakeAdapter) else real_cache
 
         for example in dataset:
             if halted_reason:

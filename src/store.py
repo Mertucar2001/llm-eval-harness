@@ -78,6 +78,19 @@ def fetch_all(db_path: str, run_id: Optional[str] = None) -> list[dict[str, Any]
         return [dict(r) for r in cursor.fetchall()]
 
 
+def latest_run_id(db_path: str) -> Optional[str]:
+    """The run_id of the most recently inserted row, or None for an empty/
+    not-yet-created DB. Used by the API/dashboard to default to the newest
+    complete benchmark invocation instead of scoring every row ever stored -
+    see score_run()'s double-counting caution in src/scoring/scorer.py."""
+    if not Path(db_path).exists():
+        return None
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.execute("SELECT run_id FROM runs ORDER BY id DESC LIMIT 1")
+        row = cursor.fetchone()
+        return row[0] if row else None
+
+
 def cumulative_cost(db_path: str, run_id: str) -> float:
     with sqlite3.connect(db_path) as conn:
         cursor = conn.execute(
