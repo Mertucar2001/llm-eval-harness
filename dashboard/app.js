@@ -646,15 +646,104 @@ function renderHeatmap(tagsData) {
 
 /* ---------------- failure drill-down ---------------- */
 
-function renderExtractionBlock(extraction, fieldCorrect) {
+// Model the drill-down opens on. Landing on "fake" (the deliberately-
+// fallible offline baseline) made the failure view read as "this whole
+// project is broken" to a first-time visitor. Opening on the strongest
+// real model instead tells the true story: even the top model trips on
+// these traps. Fake stays selectable, just not the default.
+const DEFAULT_DRILLDOWN_MODEL = "openrouter_claude_opus";
+
+// Plain-English gloss of what makes each tag hard - the tag name alone
+// (e.g. "brand_trap") doesn't tell a first-time visitor why an example is
+// a good test case. Sourced from the dataset's own design notes
+// (data/tasks/parts_extraction.jsonl).
+const TAG_DESCRIPTIONS = {
+  easy: "clean listing, no trap — a baseline sanity check",
+  brand_trap: "a vehicle brand is named for fit/compatibility, not the part's own brand",
+  multilingual: "two languages mixed in one listing (e.g. Turkish + German)",
+  missing_field: "a field is genuinely unstated — correct answer is null/unknown, not a guess",
+  no_partnumber: "no part number is given — correct answer is null, not an invented code",
+  ambiguous: "wording doesn't clearly signal one value — the model shouldn't over-infer",
+  noisy_format: "shouting caps, emoji, typos, or scattered punctuation obscuring the text",
+};
+
+// English gloss of the non-English jargon in each example's input_text, so
+// an international reader can see why the phrase is hard without the
+// dataset itself being translated (the multilingual text stays as-is - see
+// data/tasks/parts_extraction.jsonl). Keyed by example id; English-language
+// examples (parts_002/013/022/026/029/032) are intentionally absent.
+const INPUT_GLOSSES = {
+  parts_001: "front brake discs, Brembo, new, unused. Part number 09.A455.11",
+  parts_003: "Sachs clutch kit for Audi A4 B8, original Sachs, sealed box. Code 3000 990 073",
+  parts_004: "BMW E90 320d turbo, pulled part, works fine",
+  parts_005: "Golf 7 rear shock absorber, Sachs brand, lightly used but sound",
+  parts_006: "original alternator for Opel Astra J, 140A, Valeo, used, top condition. (TR aside: 'runs clean')",
+  parts_007: "URGENT SALE!!! Mercedes Vito front shock absorber set, used/original, room to negotiate",
+  parts_008: "Febi Bilstein control arm, box opened but never installed, VW Passat B6",
+  parts_009: "Mercedes W204 timing chain complete set, febi, part no. A2710500011, like-new",
+  parts_010: "Ford Focus Continental timing belt kit, new, in original packaging",
+  parts_011: "Bosch sensor, Passat 1.9 TDI, pulled/used, no. 0281002216",
+  parts_012: "Hella headlight, right front, BMW E39, original, lightly used, no scratches",
+  parts_014: "Mahle oil filter OX 371D, fits VW/Audi 2.0 TDI",
+  parts_015: "Brembo brake disc front set, for BMW F30, brand new, code 09.C395.13",
+  parts_016: "Renault Clio 4 water pump, new, with warranty",
+  parts_017: "clean Sachs clutch kit, Audi A3 8P, original, great deal",
+  parts_018: "TRW brake pads (Bosch-equivalent), Opel Insignia front, new, GDB1958",
+  parts_019: "water pump SKF for BMW N47, part no. VKPC88418, used, works flawlessly",
+  parts_020: "shock absorber for sale",
+  parts_021: "Mercedes Sprinter headlight complete front panel, Hella, damaged/glass cracked, part number unknown",
+  parts_023: "air filter (said three ways: DE/EN/TR), Mann C25114, Audi A6 4F, brand new",
+  parts_024: "Valeo clutch + flywheel kit, Fiat Egea 1.6 MJet, pulled at 40k km, no. 826861",
+  parts_025: "front brake pads BMW E60, Brembo, good condition, honestly no idea if new or used",
+  parts_027: "Valeo clutch, new and sealed in original packaging, part number 826704",
+  parts_028: "Hella headlight, right front, new, product code 1EL354833021",
+  parts_030: "Sachs rear shock absorber, new, item number 314875",
+  parts_031: "NGK spark plug set, new in sealed box, code BKR6E-11",
+  parts_033: "Febi Bilstein brake disc, used, 80,000 km driven, part number 24408",
+};
+
+function tagsCell(tags) {
+  const td = document.createElement("td");
+  tags.forEach((tag) => {
+    const pill = document.createElement("span");
+    pill.className = "tag-pill";
+    pill.textContent = tag;
+    if (TAG_DESCRIPTIONS[tag]) pill.title = TAG_DESCRIPTIONS[tag];
+    td.appendChild(pill);
+  });
+  return td;
+}
+
+function inputCell(f) {
+  const td = document.createElement("td");
+  td.className = "input-cell";
+  const text = document.createElement("div");
+  text.textContent = f.input_text;
+  td.appendChild(text);
+
+  const lang = f.expected_output && f.expected_output.language;
+  const gloss = INPUT_GLOSSES[f.example_id];
+  if (lang && lang !== "en" && gloss) {
+    const g = document.createElement("div");
+    g.className = "input-gloss";
+    g.textContent = `(${gloss})`;
+    td.appendChild(g);
+  }
+  return td;
+}
+
+// Reference values render muted throughout - this column is context, never
+// the thing that's wrong.
+function expectedBlock(expected) {
   const wrap = document.createElement("div");
-  Object.entries(extraction).forEach(([field, val]) => {
+  wrap.className = "extraction-block extraction-block-muted";
+  Object.entries(expected).forEach(([field, val]) => {
     const line = document.createElement("div");
     const label = document.createElement("span");
+    label.className = "field-name";
     label.textContent = field + ": ";
     const value = document.createElement("span");
     value.textContent = val === null ? "null" : String(val);
-    if (fieldCorrect) value.className = fieldCorrect[field] ? "field-right" : "field-wrong";
     line.appendChild(label);
     line.appendChild(value);
     wrap.appendChild(line);
@@ -662,46 +751,154 @@ function renderExtractionBlock(extraction, fieldCorrect) {
   return wrap;
 }
 
-function renderFailureRow(f) {
-  const tr = document.createElement("tr");
-
-  const tdEx = document.createElement("td");
-  tdEx.textContent = `${f.example_id} (run ${f.run_index})`;
-  tr.appendChild(tdEx);
-
-  const tdTags = document.createElement("td");
-  f.tags.forEach((tag) => {
-    const pill = document.createElement("span");
-    pill.className = "tag-pill";
-    pill.textContent = tag;
-    tdTags.appendChild(pill);
-  });
-  tr.appendChild(tdTags);
-
-  const tdInput = document.createElement("td");
-  tdInput.className = "input-cell";
-  tdInput.textContent = f.input_text;
-  tr.appendChild(tdInput);
-
-  const tdExpected = document.createElement("td");
-  tdExpected.appendChild(renderExtractionBlock(f.expected_output, null));
-  tr.appendChild(tdExpected);
-
-  const tdPredicted = document.createElement("td");
+// Matching fields dim so the eye skips them; the wrong field(s) render red
+// with the expected value inline, so the actual error is scannable without
+// reading all five fields.
+function predictedDiffBlock(f) {
+  const wrap = document.createElement("div");
+  wrap.className = "extraction-block";
   if (!f.is_valid) {
     const invalid = document.createElement("div");
-    invalid.className = "field-wrong";
-    invalid.textContent = "INVALID JSON:";
-    tdPredicted.appendChild(invalid);
+    invalid.className = "field-mismatch-value";
+    invalid.textContent = "INVALID JSON";
+    wrap.appendChild(invalid);
     const raw = document.createElement("div");
+    raw.className = "extraction-block-muted";
     raw.textContent = f.raw_response_text || "(empty)";
-    tdPredicted.appendChild(raw);
-  } else {
-    tdPredicted.appendChild(renderExtractionBlock(f.predicted_output, f.field_correct));
+    wrap.appendChild(raw);
+    return wrap;
   }
+  Object.entries(f.predicted_output).forEach(([field, val]) => {
+    const correct = !f.field_correct || f.field_correct[field];
+    const line = document.createElement("div");
+    line.className = "field-line";
+    const label = document.createElement("span");
+    label.className = "field-name";
+    label.textContent = field + ": ";
+    line.appendChild(label);
+    const value = document.createElement("span");
+    value.className = correct ? "field-match-value" : "field-mismatch-value";
+    value.textContent = val === null ? "null" : String(val);
+    line.appendChild(value);
+    if (!correct) {
+      const hint = document.createElement("span");
+      hint.className = "field-expected-hint";
+      const expVal = f.expected_output ? f.expected_output[field] : undefined;
+      hint.textContent = ` (expected: ${expVal === null ? "null" : String(expVal)})`;
+      line.appendChild(hint);
+    }
+    wrap.appendChild(line);
+  });
+  return wrap;
+}
+
+function groupFailuresByExample(failures) {
+  const order = [];
+  const byId = new Map();
+  failures.forEach((f) => {
+    if (!byId.has(f.example_id)) {
+      byId.set(f.example_id, []);
+      order.push(f.example_id);
+    }
+    byId.get(f.example_id).push(f);
+  });
+  return order.map((id) => byId.get(id));
+}
+
+// Runs "disagree" when they didn't fail the same way - different predicted
+// output, validity, or raw text. Identical failures across runs have
+// nothing more to show, so only disagreeing groups get an expand toggle.
+function runsDisagree(group) {
+  if (group.length < 2) return false;
+  const key = (f) => JSON.stringify([f.is_valid, f.predicted_output, f.raw_response_text]);
+  const first = key(group[0]);
+  return group.some((f) => key(f) !== first);
+}
+
+function renderFailureGroup(group, attemptsTotal) {
+  const rep = group[0];
+  const tr = document.createElement("tr");
+  tr.className = "group-summary-row";
+
+  const tdEx = document.createElement("td");
+  tdEx.className = "example-cell";
+  const idLine = document.createElement("div");
+  idLine.className = "example-id-line";
+  const idText = document.createElement("span");
+  idText.textContent = rep.example_id;
+  idLine.appendChild(idText);
+  const badge = document.createElement("span");
+  badge.className = "run-badge";
+  badge.textContent = `failed ${group.length}/${attemptsTotal} run${attemptsTotal === 1 ? "" : "s"}`;
+  idLine.appendChild(badge);
+  tdEx.appendChild(idLine);
+
+  const disagree = runsDisagree(group);
+  const detailRows = [];
+  if (disagree) {
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "drilldown-toggle";
+    toggleBtn.textContent = "▸ runs disagree — expand";
+    tdEx.appendChild(toggleBtn);
+
+    group.forEach((f) => {
+      const dr = document.createElement("tr");
+      dr.className = "group-detail-row d-none";
+      const tdRun = document.createElement("td");
+      tdRun.colSpan = 3;
+      tdRun.className = "run-index-cell";
+      tdRun.textContent = `↳ run ${f.run_index}`;
+      dr.appendChild(tdRun);
+      const tdE2 = document.createElement("td");
+      tdE2.appendChild(expectedBlock(f.expected_output));
+      dr.appendChild(tdE2);
+      const tdP2 = document.createElement("td");
+      tdP2.appendChild(predictedDiffBlock(f));
+      dr.appendChild(tdP2);
+      detailRows.push(dr);
+    });
+
+    let expanded = false;
+    toggleBtn.addEventListener("click", () => {
+      expanded = !expanded;
+      toggleBtn.textContent = expanded ? "▾ runs disagree — collapse" : "▸ runs disagree — expand";
+      detailRows.forEach((r) => r.classList.toggle("d-none", !expanded));
+    });
+  }
+
+  tr.appendChild(tdEx);
+  tr.appendChild(tagsCell(rep.tags));
+  tr.appendChild(inputCell(rep));
+  const tdExpected = document.createElement("td");
+  tdExpected.appendChild(expectedBlock(rep.expected_output));
+  tr.appendChild(tdExpected);
+  const tdPredicted = document.createElement("td");
+  tdPredicted.appendChild(predictedDiffBlock(rep));
   tr.appendChild(tdPredicted);
 
-  return tr;
+  return [tr, ...detailRows];
+}
+
+function renderTagLegend(failures) {
+  const seen = new Set();
+  failures.forEach((f) => f.tags.forEach((t) => seen.add(t)));
+  if (!seen.size) return null;
+
+  const legend = document.createElement("div");
+  legend.className = "trap-legend";
+  [...seen].sort().forEach((tag) => {
+    if (!TAG_DESCRIPTIONS[tag]) return;
+    const item = document.createElement("span");
+    item.className = "trap-legend-item";
+    const tagName = document.createElement("span");
+    tagName.className = "trap-legend-tag";
+    tagName.textContent = tag;
+    item.appendChild(tagName);
+    item.appendChild(document.createTextNode(" — " + TAG_DESCRIPTIONS[tag]));
+    legend.appendChild(item);
+  });
+  return legend;
 }
 
 async function loadFailures(model) {
@@ -722,6 +919,8 @@ async function loadFailures(model) {
     warn.textContent = `Note: only ${data.num_attempted}/${data.num_calls} calls succeeded for this model — the rows below are drawn from a sparse sample, not representative of overall behavior.`;
     summaryEl.appendChild(warn);
   }
+  const legend = renderTagLegend(data.failures);
+  if (legend) summaryEl.appendChild(legend);
 
   if (!data.failures.length) {
     const tr = document.createElement("tr");
@@ -733,20 +932,29 @@ async function loadFailures(model) {
     bodyEl.appendChild(tr);
     return;
   }
-  data.failures.forEach((f) => bodyEl.appendChild(renderFailureRow(f)));
+
+  const attemptsPerExample = data.attempts_per_example || {};
+  groupFailuresByExample(data.failures).forEach((group) => {
+    const attemptsTotal = attemptsPerExample[group[0].example_id] || group.length;
+    renderFailureGroup(group, attemptsTotal).forEach((tr) => bodyEl.appendChild(tr));
+  });
 }
 
 function setupDrilldown(models) {
   const select = document.getElementById("drilldown-select");
   select.innerHTML = "";
-  MODEL_ORDER.filter((key) => models.some((m) => m.model === key)).forEach((key) => {
+  const available = MODEL_ORDER.filter((key) => models.some((m) => m.model === key));
+  available.forEach((key) => {
     const opt = document.createElement("option");
     opt.value = key;
     opt.textContent = DISPLAY_NAMES[key] || key;
     select.appendChild(opt);
   });
   select.addEventListener("change", () => loadFailures(select.value));
-  if (select.options.length) loadFailures(select.options[0].value);
+  if (!available.length) return;
+  const defaultModel = available.includes(DEFAULT_DRILLDOWN_MODEL) ? DEFAULT_DRILLDOWN_MODEL : available[0];
+  select.value = defaultModel;
+  loadFailures(defaultModel);
 }
 
 /* ---------------- run header + init ---------------- */

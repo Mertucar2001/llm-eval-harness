@@ -22,6 +22,7 @@ principle that a sparse sample must never render as a misleadingly precise
 number (see INSUFFICIENT_DATA_THRESHOLD in src/scoring/scorer.py).
 """
 
+from collections import Counter
 from pathlib import Path
 from typing import Any, Optional
 
@@ -185,6 +186,11 @@ def get_model_failures(model: str) -> dict[str, Any]:
         key=lambda c: (c.example_id, c.run_index),
     )
 
+    # Total attempted runs per example (not just failing ones) - lets the
+    # dashboard report "failed 2/3 runs" instead of just "2 failures", since
+    # a failures-only list can't tell a 2/2 example from a 2/3 one.
+    attempts_per_example = Counter(c.example_id for c in attempted)
+
     return {
         "model": model,
         "run_id": run_id,
@@ -192,6 +198,7 @@ def get_model_failures(model: str) -> dict[str, Any]:
         "num_attempted": len(attempted),
         "insufficient_data": insufficient,
         "num_failures": len(failures),
+        "attempts_per_example": dict(attempts_per_example),
         "failures": [
             {
                 "example_id": c.example_id,

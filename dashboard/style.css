@@ -263,6 +263,25 @@ code {
   font-size: 0.8rem;
 }
 
+/* one-line plain-English gloss of each trap tag, scoped to the tags
+   actually present in the current model's failures */
+.trap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.1rem;
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.trap-legend-tag {
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
 .failures-table td {
   padding: 0.55rem 0.7rem;
   border-bottom: 1px solid var(--gridline);
@@ -271,7 +290,50 @@ code {
   color: var(--text-secondary);
 }
 
+.failures-table .example-cell { color: var(--text-primary); font-weight: 600; white-space: normal; }
+.example-id-line { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; }
+
+/* badge is deliberately in the same red family as .insufficient-badge -
+   both signal "this row is a known-bad sample", not two unrelated colors */
+.run-badge {
+  display: inline-block;
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #f0b7b7;
+  background: rgba(208, 59, 59, 0.16);
+  border: 1px solid rgba(208, 59, 59, 0.35);
+  border-radius: 4px;
+  padding: 0.05rem 0.4rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.drilldown-toggle {
+  display: block;
+  margin-top: 0.35rem;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--series-1);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.drilldown-toggle:hover, .drilldown-toggle:focus-visible { text-decoration: underline; }
+
+.group-detail-row td { background: rgba(255, 255, 255, 0.03); }
+.run-index-cell { color: var(--text-muted); font-size: 0.78rem; font-style: italic; }
+
 .failures-table .input-cell { max-width: 22rem; color: var(--text-primary); }
+.input-gloss {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-style: italic;
+  margin-top: 0.2rem;
+}
+
 .failures-table .tag-pill {
   display: inline-block;
   background: rgba(255, 255, 255, 0.06);
@@ -281,10 +343,19 @@ code {
   font-size: 0.72rem;
   margin: 0 0.2rem 0.2rem 0;
   color: var(--text-secondary);
+  cursor: help;
 }
 
-.field-wrong { color: #f0b7b7; }
-.field-right { color: #9fd89f; }
+/* extraction diff: matching fields dim to text-muted so the eye skips
+   them, the mismatched field stays bright red - the point is that only
+   one of these two states should ever draw the eye */
+.extraction-block { font-variant-numeric: tabular-nums; }
+.extraction-block-muted, .extraction-block-muted .field-name { color: var(--text-muted); }
+.field-line { margin-bottom: 0.15rem; }
+.field-name { color: var(--text-muted); }
+.field-match-value { color: var(--text-muted); }
+.field-mismatch-value { color: #f0b7b7; font-weight: 600; }
+.field-expected-hint { color: var(--text-muted); font-style: italic; }
 
 .form-select {
   background-color: var(--surface-1);
